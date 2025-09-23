@@ -178,7 +178,7 @@ NOTES:
  *   Rating: 1
  */
 int bitAnd(int x, int y) {
-  return 2;
+	return ~(~x | ~y);
 }
 /* 
  * bitXor - x^y using only ~ and & 
@@ -188,17 +188,17 @@ int bitAnd(int x, int y) {
  *   Rating: 1
  */
 int bitXor(int x, int y) {
-  return 2;
+	return ~(x & y) & ~(~x & ~y);
 }
 /*
  * isTmin - returns 1 if x is the minimum, two's complement number,
- *     and 0 otherwise 
+ *     and0 otherwise 
  *   Legal ops: ! ~ & ^ | +
  *   Max ops: 10
  *   Rating: 1
  */
 int isTmin(int x) {
-  return 2;
+	return !(((~x + 1) ^ x) | (!x));
 }
 //2
 /* 
@@ -209,7 +209,7 @@ int isTmin(int x) {
  *   Rating: 2
  */
 int isEqual(int x, int y) {
-  return 2;
+	return !(~(x ^ ~y));
 }
 /* 
  * negate - return -x 
@@ -219,7 +219,7 @@ int isEqual(int x, int y) {
  *   Rating: 2
  */
 int negate(int x) {
-  return 2;
+	return ~x + 1;
 }
 /* 
  * getByte - Extract byte n from word x
@@ -230,7 +230,7 @@ int negate(int x) {
  *   Rating: 2
  */
 int getByte(int x, int n) {
-  return 2;
+	return 0xFF & (x >> (n << 3));
 }
 //3
 /* 
@@ -241,7 +241,10 @@ int getByte(int x, int n) {
  *   Rating: 3
  */
 int isLess(int x, int y) {
-  return 2;
+	int sx = (x >> 31) & 1;
+	int sy = (y >> 31) & 1;
+	int diff = sx ^ sy; // if x, y have diffrent sign, then 1 else 0
+	return (diff & sx) | ((!diff) & ((x + (~y + 1)) >> 31));
 }
 /* 
  * conditional - same as x ? y : z 
@@ -251,7 +254,8 @@ int isLess(int x, int y) {
  *   Rating: 3
  */
 int conditional(int x, int y, int z) {
-  return 2;
+	int fill = (!x << 31) >> 31;
+	return (fill & z) | (~fill & y);
 }
 //4
 /* 
@@ -266,7 +270,18 @@ int conditional(int x, int y, int z) {
  *   Rating: 4
  */
 unsigned floatScale2(unsigned uf) {
-  return 2;
+	unsigned sign = (uf >> 31) & 1;
+	unsigned exp = (uf >> 23) & 0xFF;
+	unsigned frac = (uf << 9) >> 9;
+	if ((exp ^ 0xFF) == 0) {
+		return uf;
+	} else if ((exp ^ 0) == 0) {
+		return (sign << 31) | (frac << 1);
+	} else if ((++exp ^ 0xFF) == 0) {
+		return (sign << 31) | (exp << 23);
+	} else {
+		return (sign << 31) | (exp << 23) | frac;
+	}
 }
 /* 
  * floatFloat2Int - Return bit-level equivalent of expression (int) f
@@ -281,5 +296,20 @@ unsigned floatScale2(unsigned uf) {
  *   Rating: 4
  */
 int floatFloat2Int(unsigned uf) {
-  return 2;
+	unsigned sign = uf >> 31;
+   unsigned exp = (uf >> 23) & 0xFF;
+   unsigned frac = (uf << 9) >> 9;
+   unsigned significant = frac | (1 << 23);
+   unsigned abs;
+   int shift = exp + (~0x7F + 1);
+   if (((exp ^ 0xFF) == 0) || (shift > 30)) {
+	   return 0x80000000u;
+   } else if (shift < 0) {
+      return 0;
+   } else if (shift > 23) {
+      abs = significant << (shift - 23);
+   } else {
+      abs = significant >> (23 - shift);
+   }
+   return sign ? ~abs + 1 : abs; 
 }
