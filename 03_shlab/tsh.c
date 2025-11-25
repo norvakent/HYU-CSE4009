@@ -1,8 +1,8 @@
 /*
  * tsh - A tiny shell program with job control
  *
- * Name: <fill in>
- * Student id: <fill in>
+ * Name: Hanjoo Lee
+ * Student id: 2023003227
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -171,7 +171,43 @@ int main(int argc, char **argv)
  */
 void eval(char *cmdline)
 {
-	return;
+	char *argv[MAXARGS];
+	int bg = parseline(cmdline, argv);
+	if (argv[0] == NULL) return;
+
+	if (builtin_cmd(argv)) return;
+
+	sigset_t mask_child, prev;
+	sigemptyset(&mask_child);
+	sigaddset(&mask_child, SIGCHLD);
+
+	sigprocmask(SIG_BLOCK, &mask_child, &prev);
+
+	pid_t pid = fork();
+	if (pid < 0) {
+		unix_error("fork error");
+	}
+	if (pid == 0) {
+		setpgid(0, 0);
+		sigprocmask(SIG_SETMASK, &prev, NULL);
+		if (execve(argv[0], argv, environ) < 0) {
+			printf("%s: Command not found\n", argv[0]);
+			exit(0);
+		}
+	}
+
+	int state = bg ? BG : FG;
+	addjob(jobs, pid, state, cmdline);
+	sigprocmask(SIG_SETMASK, &prev, NULL);
+
+	if (!bg) {
+		waitfg(pid);
+	} else {
+		struct job_t *job = getjobpid(jobs, pid);
+		if (job) {
+			printf("[%d] (%d) %s", job->jid, job->pid, job->cmdline);
+		}
+	}
 }
 
 /*
@@ -237,6 +273,19 @@ int parseline(const char *cmdline, char **argv)
  */
 int builtin_cmd(char **argv)
 {
+	if (argv[0] == NULL) return 1;
+
+	if (!strcmp(argv[0], "quit")) {
+		exit(0);
+	} else if(!strcmp(argv[0], "jobs")) {
+		listjobs(jobs);
+		return 1;
+	} else if (!strcmp(argv[0], "bg") || !strcmp(argv[0], "fg")) {
+		do_bgfg(argv);
+		return 1;
+	} else if (!strcmp(argv[0], "&")) {
+		return 1;
+	}
 	return 0;     /* not a builtin command */
 }
 
@@ -245,7 +294,46 @@ int builtin_cmd(char **argv)
  */
 void do_bgfg(char **argv)
 {
-	return;
+	if (argv[1] == NULL) {
+		if (!strcmp(argv[0], "bg"))
+			printf("bg command requires PID or %%jobid argument\n");
+		else
+			printf("fg command requires PID or %%jobid argument\n");
+		return;
+	}
+
+	struct job_t *job = NULL;
+	if (argv[1][0] == '%') {
+		char *endp = NULL;
+		long jid = strtol(argv[1] + 1, &endp, 10);
+		if (*argv[1] != '%' || *endp != '\0' || jid <= 0) {
+			printf("%s: argument must be a PID or %%jobid\n", argv[0]);
+			return;
+		}
+		job = getjobjid(jobs, (int)jid);
+		if (!job) { printf("%%%ld: No such job\n", jid); return; }
+	} else {
+		char *endp = NULL;
+		long pid = strtol(argv[1], &endp, 10);
+		if (*endp != '\0' || pid <= 0) {
+			printf("%s: argument must be a PID or %%jobid\n", argv[0]);
+			return;
+		}
+		job = getjobpid(jobs, (pid_t)pid);
+		if (!job) { printf("(%ld): No such process\n", pid); return; }
+	}		
+
+	if (kill(-job->pid, SIGCONT) < 0) {
+		unix_error("kill (SIGCONT) error");
+	}
+
+	if (!strcmp(argv[0], "bg")) {
+		job->state = BG;
+		printf("[%d] (%d) %s", job->jid, job->pid, job->cmdline);
+	} else {
+		job->state = FG;
+		waitfg(job->pid);
+	}
 }
 
 /*
@@ -253,6 +341,9 @@ void do_bgfg(char **argv)
  */
 void waitfg(pid_t pid)
 {
+	while (pid != 0 && fgpid(jobs) == pid) {
+		sleep(1);
+	}
 	return;
 }
 
@@ -269,6 +360,30 @@ void waitfg(pid_t pid)
  */
 void sigchld_handler(int sig)
 {
+	int olderrno = errno;
+	int status;
+	pid_t pid;
+
+	while((pid = waitpid(-1, &status, WNOHANG | WUNTRACED)) > 0) {
+		struct job_t *job = getjobpid(jobs, pid);
+		if (WIFEXITED(status)) {
+			if (job) deletejob(jobs, pid);
+		} else if (WIFSIGNALED(status)) {
+			if (job) {
+				int sig_no = WTERMSIG(status);
+				printf("Job [%d] (%d) terminated by signal %d\n", job->jid, job->pid, sig_no);
+				deletejob(jobs, pid);
+			}
+		} else if (WIFSTOPPED(status)) {
+			if (job) {
+				job->state = ST;
+				int sig_no = WSTOPSIG(status);
+				printf("Job [%d] (%d) stopped by signal %d\n", job->jid, job->pid, sig_no);
+			}
+		}
+	}
+	
+	errno = olderrno;
 	return;
 }
 
@@ -279,6 +394,10 @@ void sigchld_handler(int sig)
  */
 void sigint_handler(int sig)
 {
+	pid_t pid = fgpid(jobs);
+	if (pid != 0) {
+		kill(-pid, SIGINT);
+	}
 	return;
 }
 
@@ -289,6 +408,10 @@ void sigint_handler(int sig)
  */
 void sigtstp_handler(int sig)
 {
+	pid_t pid = fgpid(jobs);
+	if (pid != 0) {
+		kill(-pid, SIGTSTP);
+	}
 	return;
 }
 
